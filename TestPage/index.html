@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>内嵌网页按钮页</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 16px;
+        font-family: Arial, sans-serif;
+        background: #ffffff;
+      }
+      .title {
+        margin: 0 0 12px 0;
+        font-size: 16px;
+        color: #333;
+      }
+      .btn-wrap {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(120px, 1fr));
+        gap: 10px;
+      }
+      .status {
+        margin: 0 0 10px 0;
+        font-size: 13px;
+        color: #666;
+      }
+      button {
+        border: none;
+        border-radius: 8px;
+        padding: 12px;
+        color: #fff;
+        cursor: pointer;
+        font-size: 14px;
+      }
+    </style>
+  </head>
+  <body>
+    <h3 class="title">点击按钮，通知外层页面修改背景色</h3>
+    <p id="status" class="status">WS状态：连接中...</p>
+    <div class="btn-wrap">
+      <button style="background:#ff4d4f" data-color="#ff4d4f">红色</button>
+      <button style="background:#faad14" data-color="#faad14">橙色</button>
+      <button style="background:#52c41a" data-color="#52c41a">绿色</button>
+      <button style="background:#1890ff" data-color="#1890ff">蓝色</button>
+      <button style="background:#722ed1" data-color="#722ed1">紫色</button>
+      <button style="background:#111111" data-color="#111111">黑色</button>
+    </div>
+
+    <script>
+      var query = new URLSearchParams(window.location.search);
+      var SERVICE_BASE_URL = query.get('serviceBase') || 'https://localhost:44304/';
+      var WS_BASE_URL = query.get('wsBase') || buildWsBaseFromServiceBase(SERVICE_BASE_URL);
+      var IDENTITY = query.get('identity') || 'demo-identity-001';
+      var SHARED_SECRET = query.get('sharedSecret') || 'replace-with-strong-secret';
+      var ws = null;
+      var statusEl = document.getElementById('status');
+      var connectTimer = null;
+
+      function buildWsBaseFromServiceBase(serviceBase) {
+        var normalized = (serviceBase || '').trim();
+        if (!normalized) return 'wss://localhost:44304/ws';
+        var wsBase = normalized.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:');
+        wsBase = wsBase.replace(/\/+$/, '');
+        if (!/\/ws$/i.test(wsBase)) {
+          wsBase += '/ws';
+        }
+        return wsBase;
+      }
+
+      function setStatus(text) {
+        statusEl.textContent = text;
+      }
+
+      function makeNonce() {
+        return Math.random().toString(36).slice(2, 12);
+      }
+
+      function toHex(buffer) {
+        var bytes = new Uint8Array(buffer);
+        var hex = '';
+        for (var i = 0; i < bytes.length; i++) {
+          hex += bytes[i].toString(16).padStart(2, '0');
+        }
+        return hex;
+      }
+
+      async function makeSign(plainText, secret) {
+        if (!secret) return '';
+        if (!window.crypto || !window.crypto.subtle || typeof TextEncoder === 'undefined') {
+          throw new Error('当前运行环境不支持 crypto.subtle，无法生成签名。请用 https 页面打开，或在服务端临时关闭签名校验。');
+        }
+        var encoder = new TextEncoder();
+        var key = await window.crypto.subtle.importKey(
+          'raw',
+          encoder.encode(secret),
+          { name: 'HMAC', hash: 'SHA-256' },
+          false,
+          ['sign']
+        );
+        var signature = await window.crypto.subtle.sign('HMAC', key, encoder.encode(plainText));
+        return toHex(signature);
+      }
+
+      async function buildSignedWsUrl() {
+        var clientType = 'web';
+        var ts = Math.floor(Date.now() / 1000).toString();
+        var nonce = makeNonce();
+        var signPlain = [clientType, IDENTITY, ts, nonce].join('|');
+        var sign = await makeSign(signPlain, SHARED_SECRET);
+        var qs = new URLSearchParams({
+          clientType: clientType,
+          identity: IDENTITY,
+          ts: ts,
+          nonce: nonce,
+          sign: sign
+        });
+        return WS_BASE_URL + '?' + qs.toString();
+      }
+
+      async function connectWs() {
+        var wsUrl = '';
+        try {
+          wsUrl = await buildSignedWsUrl();
+        } catch (e) {
+          setStatus('WS状态：签名失败 - ' + (e && e.message ? e.message : 'unknown'));
+          return;
+        }
+        setStatus('WS状态：连接中（' + wsUrl + '）');
+        if (connectTimer) clearTimeout(connectTimer);
+        connectTimer = setTimeout(function () {
+          setStatus('WS状态：连接超时，请检查地址/协议');
+        }, 4000);
+
+        try {
+          ws = new WebSocket(wsUrl);
+        } catch (error) {
+          setStatus('WS状态：地址非法或协议被拦截');
+          return;
+        }
+        ws.onopen = function () {
+          if (connectTimer) clearTimeout(connectTimer);
+          setStatus('WS状态：已连接');
+        };
+        ws.onmessage = function (event) {
+          try {
+            var data = JSON.parse(event.data || '{}');
+            if (data.type === 'delivery' && data.deliveryId) {
+              ws.send(JSON.stringify({ type: 'ack', deliveryId: data.deliveryId }));
+            }
+          } catch (e) {
+            // ignore malformed message
+          }
+        };
+        ws.onclose = function () {
+          if (connectTimer) clearTimeout(connectTimer);
+          setStatus('WS状态：已断开(code=' + ws.code + ', reason=' + (ws.reason || '-') + ')，重连中...');
+          setTimeout(function () {
+            connectWs().catch(function () {
+              setStatus('WS状态：重连失败');
+            });
+          }, 1000);
+        };
+        ws.onerror = function () {
+          if (connectTimer) clearTimeout(connectTimer);
+          setStatus('WS状态：连接异常');
+        };
+      }
+
+      connectWs().catch(function () {
+        setStatus('WS状态：连接初始化失败');
+      });
+
+      function notifyParent(color) {
+        var payload = JSON.stringify({
+          type: 'publish',
+          target: 'peer',
+          requireAck: true,
+          payload: {
+            type: 'CHANGE_BG_COLOR',
+            color: color,
+            ts: Date.now()
+          }
+        });
+
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(payload);
+        } else {
+          setStatus('WS状态：未连接，消息未发送');
+        }
+      }
+
+      document.querySelectorAll('button[data-color]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var color = btn.getAttribute('data-color');
+          notifyParent(color);
+        });
+      });
+    </script>
+  </body>
+</html>

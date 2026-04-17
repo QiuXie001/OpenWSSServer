@@ -118,8 +118,8 @@ public sealed class WssGateway(
 
     private async Task ForwardMessageAsync(ClientSession sender, InboundMessage inbound)
     {
-        var target = string.IsNullOrWhiteSpace(inbound.Target) ? "peer" : inbound.Target!;
-        var recipients = sessionManager.GetTargetSessions(sender.Identity, target, sender.ClientType, sender.SessionId);
+        // Broadcast to all other sessions with the same identity.
+        var recipients = sessionManager.GetTargetSessions(sender.Identity, "all", sender.ClientType, sender.SessionId);
 
         foreach (var recipient in recipients)
         {
